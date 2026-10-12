@@ -10,6 +10,12 @@
   // The photo is decoded at decreasing sizes until one works; the largest
   // first, since a small QR needs every pixel.
   const STILL_EDGES = [2400, 1600, 1100];
+  // The saved photo: 2000 px on the long side at JPEG quality 0.8 is about
+  // 300-400 KB instead of ~2 MB. Tested on real sheets: the QR still decodes,
+  // all ten answer boxes still register, and decimal points stay legible.
+  // 1600 px was where cropping began to fail, so 2000 keeps a margin.
+  const SAVE_EDGE = 2000;
+  const SAVE_QUALITY = 0.8;
 
   let stream = null, scanTimer = null;
   let lastSeen = null;            // { parsed, at }
@@ -116,6 +122,18 @@
     return c;
   }
 
+  // Scale down (never up) so the long side is at most `edge` pixels.
+  function shrink(src, edge) {
+    const scale = Math.min(1, edge / Math.max(src.width, src.height));
+    if (scale === 1) return src;
+    const c = document.createElement("canvas");
+    c.width = Math.round(src.width * scale); c.height = Math.round(src.height * scale);
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+
   function renderChecks(result) {
     checksList.innerHTML = "";
     for (const c of result.checks) {
@@ -143,8 +161,13 @@
         if (hit) break;
       }
       let result = SheetCheck.review(hit && hit.code, hit && hit.scale, expected);
-      if (result.ok && result.geo.turns) {
-        frame = rotate(frame, result.geo.turns);
+      if (result.ok) {
+        // Stand the page up, shrink it to the size that will be saved, and
+        // check the QR again on exactly those pixels - so "the QR reads" is
+        // true of the file, not just of the full-size frame.
+        frame = shrink(rotate(frame, result.geo.turns), SAVE_EDGE);
+        const again = decodeAt(frame, frame.width, frame.height, Math.max(frame.width, frame.height));
+        result = SheetCheck.review(again && again.code, again && again.scale, expected);
       }
       still.width = frame.width; still.height = frame.height;
       still.getContext("2d").drawImage(frame, 0, 0);
@@ -165,7 +188,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 4000);
       $("saveNote").textContent = `Saved as ${name}. Move it into the inbox/ folder on the computer.`;
       $("saveNote").hidden = false;
-    }, "image/jpeg", 0.92);
+    }, "image/jpeg", SAVE_QUALITY);
   }
 
   function retake() {

@@ -6,7 +6,7 @@ A phone camera page for photographing finished math practice sheets. It only let
 
 1. **Viewfinder.** The rear camera opens and the page looks for the QR code several times a second. The **Take photo** button stays disabled until it reads a practice-sheet QR (`mpt:test=…`). A warning appears if the phone is tilted.
 2. **Check the photo.** After you take the picture, the full-resolution photo is decoded again. It must contain a practice-sheet QR, and it must be the same sheet seen in the viewfinder. Two advisory checks warn when the QR is too small or the shot is at an angle; both make the marking step less reliable.
-3. **Save.** The photo is turned upright (from the QR code's own orientation) and downloaded as `Test_<letter>_<id>_<date-time>.jpg`, e.g. `Test_K_h601d86eb_20261010-183000.jpg`. Move it into `kids-math-assessments/inbox/` on the computer.
+3. **Save.** The photo is turned upright (from the QR code's own orientation), shrunk to 2000 px on its long side at JPEG quality 0.8 (about 300–400 KB instead of ~2 MB; the QR is checked again on the shrunk image, which is the one saved), and downloaded as `Test_<letter>_<id>_<date-time>.jpg`, e.g. `Test_K_h601d86eb_20261010-183000.jpg`. Move it into `kids-math-assessments/inbox/` on the computer.
 
 Nothing is uploaded: decoding happens in the browser and the photo goes only to the phone's downloads.
 
