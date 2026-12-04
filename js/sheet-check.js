@@ -21,6 +21,23 @@
     return { payload: text, test: m[1], key: m[2] };
   }
 
+  // Brightness cut-offs for keepBlackPrint, most reliable first.
+  const PRINT_CUTS = [120, 140, 100];
+
+  // Coloured marker over the QR's white margin hides it from the decoder (seen
+  // on Test CC). The print is near-black in every channel and marker is not, so
+  // a pixel stays black only if its brightest channel is dark. Returns a new
+  // RGBA array. math-assessments/qr_read.py has the same fallback.
+  function keepBlackPrint(rgba, cut) {
+    const out = new Uint8ClampedArray(rgba.length);
+    for (let i = 0; i < rgba.length; i += 4) {
+      const v = Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) > cut ? 255 : 0;
+      out[i] = out[i + 1] = out[i + 2] = v;
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
   // Side lengths in the image's own pixels. `scale` maps the decoded image
@@ -87,5 +104,5 @@
     return `Test_${parsed.test}_${parsed.key.replace("=", "")}_${stamp}.jpg`;
   }
 
-  return { parsePayload, geometry, review, filename, MIN_PX_PER_MODULE, MAX_SKEW };
+  return { parsePayload, keepBlackPrint, PRINT_CUTS, geometry, review, filename, MIN_PX_PER_MODULE, MAX_SKEW };
 });

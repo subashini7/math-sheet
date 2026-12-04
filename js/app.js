@@ -17,7 +17,7 @@
   const SAVE_EDGE = 2000;
   const SAVE_QUALITY = 0.8;
 
-  let stream = null, scanTimer = null;
+  let stream = null, scanTimer = null, cutIndex = 0;
   let lastSeen = null;            // { parsed, at }
   let captured = null;            // { canvas, parsed }
 
@@ -35,13 +35,20 @@
   }
 
   // Decode `source` (video or canvas) drawn at most `edge` px on its long side.
-  function decodeAt(source, w, h, edge) {
+  // If the plain image does not read, try again with only the black print kept,
+  // once per cut-off in `cuts`.
+  function decodeAt(source, w, h, edge, cuts = SheetCheck.PRINT_CUTS) {
     const scale = Math.min(1, edge / Math.max(w, h));
     const dw = Math.round(w * scale), dh = Math.round(h * scale);
     scanCanvas.width = dw; scanCanvas.height = dh;
     scanCtx.drawImage(source, 0, 0, dw, dh);
     const img = scanCtx.getImageData(0, 0, dw, dh);
-    const code = jsQR(img.data, dw, dh, { inversionAttempts: "dontInvert" });
+    let code = jsQR(img.data, dw, dh, { inversionAttempts: "dontInvert" });
+    for (const cut of code ? [] : cuts) {
+      const hit = jsQR(SheetCheck.keepBlackPrint(img.data, cut), dw, dh, { inversionAttempts: "dontInvert" });
+      // The harsh cut can yield an empty or garbled code, so only ours counts.
+      if (hit && SheetCheck.parsePayload(hit.data)) { code = hit; break; }
+    }
     return code ? { code, scale: 1 / scale } : null;
   }
 
@@ -82,7 +89,11 @@
   function scanFrame() {
     const w = video.videoWidth, h = video.videoHeight;
     if (!w || !h) return;
-    const hit = decodeAt(video, w, h, SCAN_EDGE);
+    // One cut-off per frame keeps the live view quick. Move to the next only when
+    // this one fails, so the shutter stays enabled once a cut-off works.
+    const cuts = SheetCheck.PRINT_CUTS;
+    const hit = decodeAt(video, w, h, SCAN_EDGE, [cuts[cutIndex]]);
+    if (!hit) cutIndex = (cutIndex + 1) % cuts.length;
     const parsed = hit && SheetCheck.parsePayload(hit.code.data);
     const now = performance.now();
     if (parsed) {
