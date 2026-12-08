@@ -124,7 +124,7 @@ def make_sheet(grade="5", seed=None, code="T"):
     return buf.getvalue(), spec
 
 def crop(width, height, pixels, layout, payload=None, centre=None):
-    """Crop a photo handed over as RGBA pixels. `payload` and `centre` are the QR the
+    """Crop a photo handed over as RGBA pixels. payload and centre are the QR the
     page already read with jsQR; without them OpenCV reads it, once. Returns
     (ok, message, PNG of the ten answers or None, {step: seconds})."""
     import time
