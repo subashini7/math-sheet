@@ -89,8 +89,10 @@
 <script>
 // The sheet code is loaded from the public math-assessments repo, pinned to one
 // commit so the test measures a fixed version.
-const REPO = "https://cdn.jsdelivr.net/gh/subashini7/math-assessments@11a88af311c7787601b782640752d00d27549a0d/";
-const FILES = ["align_and_crop.py", "cache/components.json", "cache/prereqs.json", "cache/syllabus.json", "mark.py",
+// ?repo=<url> loads it from elsewhere instead, for testing changes before they are pushed.
+const REPO = new URLSearchParams(location.search).get("repo") ||
+  "https://cdn.jsdelivr.net/gh/subashini7/math-assessments@7640f2cca3086d79a91f1a627a481108ca23e047/";
+const FILES = ["crop.py", "cache/components.json", "cache/prereqs.json", "cache/syllabus.json", "mark.py",
   "pictures.py", "prereq.py", "qr_read.py", "sheetlib.py", "templates/__init__.py", "templates/grade1.py",
   "templates/grade2.py", "templates/grade3.py", "templates/grade4.py", "templates/grade5.py", "templates/grade6.py",
   "templates/grade7.py", "templates/grade8.py", "templates/gradeK.py", "templates/grade_hs_algebra1.py",
@@ -121,24 +123,38 @@ def make_sheet(grade="5", seed=None, code="T"):
     lib.questions_page(c, code, qs, spec); c.showPage(); lib.answers_page(c, code, qs, spec); c.showPage(); c.save()
     return buf.getvalue(), spec
 
-def crop(photo, layout, out="/tmp/crops"):
-    # Answer boxes sit in the same place on every sheet, so the layout of the
-    # sheet made above serves; it is saved under the letter the photo's QR names.
-    import cv2, qr_read
-    os.makedirs(out, exist_ok=True); os.makedirs("/tmp/spec", exist_ok=True)
-    for f in os.listdir(out): os.remove(os.path.join(out, f))
-    val, _ = qr_read.decode(cv2.imread(photo), verbose=False)
-    if not val: return False, "QR not read"
-    letter = val.split("test=")[1].split("&")[0]
-    spec = json.loads(json.dumps(layout)); spec["qr_payload"] = val
+def crop(width, height, pixels, layout, payload=None, centre=None):
+    """Crop a photo handed over as RGBA pixels. `payload` and `centre` are the QR the
+    page already read with jsQR; without them OpenCV reads it, once. Returns
+    (ok, message, PNG of the ten answers or None, {step: seconds})."""
+    import time
+    import cv2, numpy as np
+    import crop as cr, qr_read
+    t, took = time.perf_counter(), {}
+    def lap(name):
+        nonlocal t
+        took[name] = time.perf_counter() - t; t = time.perf_counter()
+    img = cv2.cvtColor(np.frombuffer(pixels, np.uint8).reshape(height, width, 4), cv2.COLOR_RGBA2BGR)
+    lap("Python: take the pixels")
+    if not (payload and centre):
+        payload, pts = qr_read.decode(img, verbose=False)
+        lap("Python: read the QR (jsQR could not)")
+        if not payload: return False, "QR not read", None, took
+        centre = pts.mean(0)
+    letter = payload.split("test=")[1].split("&")[0]
+    # Answer boxes sit in the same place on every sheet, so the layout of the sheet
+    # made above serves for any sheet photographed.
+    spec = json.loads(json.dumps(layout)); spec["qr_payload"] = payload
     for i, q in enumerate(spec["questions"]): q["id"] = f"{letter}{i + 1}"
-    json.dump(spec, open(f"/tmp/spec/Math_Practice_Test_{letter}.json", "w"))
-    sys.argv = ["align_and_crop.py", photo, out, "/tmp/spec"]
     try:
-        runpy.run_path("align_and_crop.py", run_name="__main__")
-    except SystemExit as e:
-        if e.code not in (None, 0): return False, str(e.code)
-    return True, val
+        got = cr.crop(img, spec, centre)
+    except cr.CannotCrop as e:
+        lap("Python: find the boxes, straighten, cut 20 crops")
+        return False, str(e), None, took
+    lap("Python: find the boxes, straighten, cut 20 crops")
+    png = cv2.imencode(".png", got["sheet"])[1].tobytes()
+    lap("Python: picture of the ten answers")
+    return True, payload, png, took
 `;
 
 const $ = (id) => document.getElementById(id);
@@ -263,29 +279,47 @@ $("startCam").onclick = startCamera;
 $("shutter").onclick = async () => {
   if (!layout || !stream) return;
   $("shutter").disabled = true;
-  let bytes;
+  let frame, qr = null;
   try {
-    // The full-resolution frame, shrunk to 2000 px on the long side as the
-    // camera page saves it.
-    bytes = await timed("Take the photo and shrink it", async () => {
+    // The full-resolution frame, shrunk to 2000 px on the long side as the camera
+    // page saves it. Its pixels go straight to Python: no JPEG to make and undo.
+    frame = await timed("Take the photo (2000 px)", async () => {
       const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 2000 / Math.max(w, h));
       const c = document.createElement("canvas");
       c.width = Math.round(w * s); c.height = Math.round(h * s);
-      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      const ctx = c.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, c.width, c.height);
-      const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
-      return new Uint8Array(await blob.arrayBuffer());
+      return { canvas: c, data: ctx.getImageData(0, 0, c.width, c.height) };
     });
+    // The QR, read the way the live check reads it, on a half-size copy for speed
+    qr = await timed("Read the QR (jsQR)", async () => {
+      const c = frame.canvas, s = Math.min(1, 1000 / Math.max(c.width, c.height));
+      const small = document.createElement("canvas");
+      small.width = Math.round(c.width * s); small.height = Math.round(c.height * s);
+      const sctx = small.getContext("2d", { willReadFrequently: true });
+      sctx.drawImage(c, 0, 0, small.width, small.height);
+      const d = sctx.getImageData(0, 0, small.width, small.height);
+      const code = jsQR(d.data, d.width, d.height, { inversionAttempts: "attemptBoth" });
+      if (!code || !SheetCheck.parsePayload(code.data)) return null;
+      const L = code.location, pts = [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner];
+      return { payload: code.data, centre: [pts.reduce((a, p) => a + p.x, 0) / 4 / s, pts.reduce((a, p) => a + p.y, 0) / 4 / s] };
+    });
+    if (!qr) note("QR in JavaScript", "not read; Python reads it", false);
   } catch (e) { $("shutter").disabled = false; return; }
   stopCamera();
   $("startCam").textContent = "Take another"; $("startCam").disabled = false;
   try {
-    py.FS.writeFile("/tmp/photo.jpg", bytes);
-    await timed("Crop: QR, straighten, cut 20 crops", () => py.runPythonAsync(
-      `import step4\nok, msg = step4.crop("/tmp/photo.jpg", spec)`));
+    const d = frame.data;
+    py.globals.set("frame_w", d.width); py.globals.set("frame_h", d.height);
+    py.globals.set("frame_px", d.data);
+    py.globals.set("qr_payload", qr ? qr.payload : null);
+    py.globals.set("qr_centre", qr ? py.toPy(qr.centre) : null);
+    await timed("Crop, in all", () => py.runPythonAsync(
+      `import step4\nok, msg, png, took = step4.crop(frame_w, frame_h, frame_px.to_py(), spec, qr_payload, qr_centre)\ntook = list(took.items())`));
+    for (const [what, secs] of py.globals.get("took").toJs()) note("  " + what, secs, true);
     const ok = py.globals.get("ok"), msg = py.globals.get("msg");
     if (ok) {
-      const png = py.FS.readFile("/tmp/crops/answer_boxes.png");
+      const png = py.globals.get("png").toJs();
       $("crops").src = URL.createObjectURL(new Blob([png], { type: "image/png" }));
       $("crops").hidden = false;
       note("Result", msg.replace("mpt:", ""), true);
