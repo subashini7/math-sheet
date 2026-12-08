@@ -28,7 +28,10 @@
   .muted { color: var(--muted); font-size: 14px; }
   img.crops { width: 100%; border: 1px solid var(--line); border-radius: 6px; margin-top: 10px; background: #fff; }
   pre { white-space: pre-wrap; font-size: 13px; background: var(--bg); padding: 8px; border-radius: 6px; max-height: 160px; overflow: auto; }
-  input[type=file] { display: none; }
+  .viewfinder { position: relative; margin-top: 10px; border-radius: 8px; overflow: hidden; background: #000; }
+  .viewfinder video { display: block; width: 100%; max-height: 70vh; object-fit: contain; }
+  .pill { position: absolute; left: 8px; top: 8px; padding: 4px 10px; border-radius: 999px; font-size: 14px; color: #fff; background: rgba(0,0,0,.6); }
+  .pill.good { background: #1e7b34; } .pill.warn { background: #b45309; }
 </style>
 </head>
 <body>
@@ -55,9 +58,16 @@
   </section>
 
   <section>
-    <h2>3. Crop a photo</h2>
-    <p class="muted">Pick a photo of any printed practice sheet, from the camera page or the phone's own camera. Its answers are cut out exactly as on the computer.</p>
-    <label class="file off" id="pickLabel">Choose a photo<input id="pick" type="file" accept="image/*"></label>
+    <h2>3. Photograph a sheet</h2>
+    <p class="muted">Point the camera at any printed practice sheet, flat and filling the frame. <b>Take photo</b> turns on once its QR code is seen. The photo is cropped here and never saved or uploaded.</p>
+    <div class="viewfinder" id="viewfinder" hidden>
+      <video id="video" playsinline muted autoplay></video>
+      <div id="liveStatus" class="pill">Starting camera…</div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="startCam" disabled>Start camera</button>
+      <button id="shutter" class="primary" disabled>Take photo</button>
+    </div>
     <img id="crops" class="crops" hidden alt="The ten answer crops">
   </section>
 
@@ -73,6 +83,9 @@
 </main>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+<!-- The camera page's own QR reader and checks, from the same site. -->
+<script src="../js/vendor/jsQR.js"></script>
+<script src="../js/sheet-check.js"></script>
 <script>
 // The sheet code is loaded from the public math-assessments repo, pinned to one
 // commit so the test measures a fixed version.
@@ -87,7 +100,6 @@ const FILES = ["align_and_crop.py", "cache/components.json", "cache/prereqs.json
 // The same two steps the Node check ran: make one sheet, crop one photo.
 const STEP4 = `
 import io, json, os, random, runpy, sys
-from PIL import Image, ImageOps
 
 def make_sheet(grade="5", seed=None, code="T"):
     import templates, sheetlib as lib
@@ -108,13 +120,6 @@ def make_sheet(grade="5", seed=None, code="T"):
     buf = io.BytesIO(); c = lib.canvas.Canvas(buf, pagesize=lib.A4)
     lib.questions_page(c, code, qs, spec); c.showPage(); lib.answers_page(c, code, qs, spec); c.showPage(); c.save()
     return buf.getvalue(), spec
-
-def upright(src, dst, edge=2000):
-    # What the camera page does before saving: turn the photo by its EXIF
-    # orientation and shrink it to 2000 px on the long side.
-    im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
-    im.thumbnail((edge, edge))
-    im.save(dst, "JPEG", quality=90)
 
 def crop(photo, layout, out="/tmp/crops"):
     # Answer boxes sit in the same place on every sheet, so the layout of the
@@ -200,20 +205,82 @@ $("make").onclick = async () => {
     layout = true;
     const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
     $("pdf").href = url; $("pdf").hidden = false; $("pdf").textContent = `Open the PDF (${(pdf.length / 1024).toFixed(0)} KB)`;
-    $("pickLabel").classList.remove("off");
+    $("startCam").disabled = !!stream;
   } catch (e) { /* shown in the timings */ }
   $("make").disabled = false;
 };
 
-$("pick").onchange = async (ev) => {
-  const file = ev.target.files[0];
-  if (!file || !layout) return;
-  $("crops").hidden = true;
+// ---- Live camera: the same capture as the camera page (rear camera, highest
+// resolution, QR tracked a few times a second), without saving anything.
+let stream = null, scanTimer = null, lastSeen = 0;
+const video = $("video"), scanCanvas = document.createElement("canvas");
+const scanCtx = scanCanvas.getContext("2d", { willReadFrequently: true });
+
+function setLive(kind, text) { $("liveStatus").className = `pill ${kind}`; $("liveStatus").textContent = text; }
+
+async function startCamera() {
+  $("startCam").disabled = true; $("crops").hidden = true;
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    py.FS.writeFile("/tmp/raw_photo", bytes);
-    await timed(`Turn upright and shrink (${(bytes.length / 1e6).toFixed(1)} MB photo)`,
-      () => py.runPythonAsync(`import step4; step4.upright("/tmp/raw_photo", "/tmp/photo.jpg")`));
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
+  } catch (e) {
+    note("Camera", e.name === "NotAllowedError" ? "permission refused" : `not available (${e.name})`, false);
+    $("startCam").disabled = false; return;
+  }
+  video.srcObject = stream; $("viewfinder").hidden = false;
+  await video.play().catch(() => {});
+  setLive("", "Looking for the QR code…");
+  scanTimer = setInterval(scan, 200);
+}
+
+function stopCamera() {
+  clearInterval(scanTimer); scanTimer = null;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null; $("viewfinder").hidden = true; $("shutter").disabled = true;
+}
+
+function scan() {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w) return;
+  const s = Math.min(1, 960 / Math.max(w, h));
+  scanCanvas.width = Math.round(w * s); scanCanvas.height = Math.round(h * s);
+  scanCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
+  const img = scanCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
+  const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+  const sheet = code && SheetCheck.parsePayload(code.data);
+  if (sheet) {
+    lastSeen = performance.now();
+    const tilted = SheetCheck.geometry(code, 1 / s).skew > SheetCheck.MAX_SKEW;
+    setLive(tilted ? "warn" : "good", tilted ? `Test ${sheet.test}: hold the phone flatter` : `Test ${sheet.test}: ready`);
+  } else if (performance.now() - lastSeen > 900) {
+    setLive("", code ? "That QR code is not a practice sheet" : "Looking for the QR code…");
+  }
+  $("shutter").disabled = performance.now() - lastSeen > 900;
+}
+
+$("startCam").onclick = startCamera;
+
+$("shutter").onclick = async () => {
+  if (!layout || !stream) return;
+  $("shutter").disabled = true;
+  let bytes;
+  try {
+    // The full-resolution frame, shrunk to 2000 px on the long side as the
+    // camera page saves it.
+    bytes = await timed("Take the photo and shrink it", async () => {
+      const w = video.videoWidth, h = video.videoHeight, s = Math.min(1, 2000 / Math.max(w, h));
+      const c = document.createElement("canvas");
+      c.width = Math.round(w * s); c.height = Math.round(h * s);
+      const ctx = c.getContext("2d"); ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(video, 0, 0, c.width, c.height);
+      const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+      return new Uint8Array(await blob.arrayBuffer());
+    });
+  } catch (e) { $("shutter").disabled = false; return; }
+  stopCamera();
+  $("startCam").textContent = "Take another"; $("startCam").disabled = false;
+  try {
+    py.FS.writeFile("/tmp/photo.jpg", bytes);
     await timed("Crop: QR, straighten, cut 20 crops", () => py.runPythonAsync(
       `import step4\nok, msg = step4.crop("/tmp/photo.jpg", spec)`));
     const ok = py.globals.get("ok"), msg = py.globals.get("msg");
@@ -226,8 +293,10 @@ $("pick").onchange = async (ev) => {
       note("Result", msg, false);
     }
   } catch (e) { /* shown in the timings */ }
-  ev.target.value = "";
 };
+
+// Leaving the page or locking the phone releases the camera.
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); else if (layout) $("startCam").disabled = false; });
 
 $("copy").onclick = async () => {
   const text = [device(), ...rows.map(([w, v]) => `${w}: ${typeof v === "number" ? v.toFixed(1) + " s" : v}`)].join("\n");
