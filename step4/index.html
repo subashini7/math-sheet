@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f3a5f">
+<title>Python on this phone</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2430; --muted:#5f6b7a; --line:#dde2e8; --accent:#1f5fbf; --good:#1e7b34; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14181d; --card:#1d232a; --ink:#e7ebf0; --muted:#9aa6b4; --line:#2d353f; --accent:#6ea2ff; --good:#5cc27a; --bad:#ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); margin: 0 0 14px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 12px 0; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  button, select, label.file { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  button.primary, label.file { background: var(--accent); border-color: var(--accent); color: #fff; cursor: pointer; display: inline-block; }
+  button:disabled, label.file.off { opacity: .45; pointer-events: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 15px; }
+  td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.t { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--good); } .err { color: var(--bad); }
+  .muted { color: var(--muted); font-size: 14px; }
+  img.crops { width: 100%; border: 1px solid var(--line); border-radius: 6px; margin-top: 10px; background: #fff; }
+  pre { white-space: pre-wrap; font-size: 13px; background: var(--bg); padding: 8px; border-radius: 6px; max-height: 160px; overflow: auto; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Python on this phone</h1>
+  <p class="sub">Step 4 of the plan: can the sheet maker and the photo cropper run in this browser, and how fast? Nothing is uploaded: the photo stays on the phone.</p>
+
+  <section>
+    <h2>1. Load Python</h2>
+    <p class="muted">The first load downloads about 30 MB (Python, numpy, OpenCV, Pillow, reportlab and the sheet code). Later loads come from the browser's cache.</p>
+    <button id="load" class="primary">Load</button>
+  </section>
+
+  <section>
+    <h2>2. Make a sheet</h2>
+    <div class="row">
+      <select id="grade">
+        <option value="1">Grade 1</option><option value="3">Grade 3</option>
+        <option value="5" selected>Grade 5</option><option value="7">Grade 7</option>
+      </select>
+      <button id="make" disabled>Make a sheet</button>
+      <a id="pdf" hidden target="_blank">Open the PDF</a>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. Crop a photo</h2>
+    <p class="muted">Pick a photo of any printed practice sheet, from the camera page or the phone's own camera. Its answers are cut out exactly as on the computer.</p>
+    <label class="file off" id="pickLabel">Choose a photo<input id="pick" type="file" accept="image/*"></label>
+    <img id="crops" class="crops" hidden alt="The ten answer crops">
+  </section>
+
+  <section>
+    <h2>Timings</h2>
+    <table id="times"><tr><td class="muted" colspan="2">Nothing run yet.</td></tr></table>
+    <div class="row" style="margin-top:10px">
+      <button id="copy" disabled>Copy results</button>
+      <span id="copied" class="muted"></span>
+    </div>
+    <pre id="log" hidden></pre>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+<script>
+// The sheet code is loaded from the public math-assessments repo, pinned to one
+// commit so the test measures a fixed version.
+const REPO = "https://cdn.jsdelivr.net/gh/subashini7/math-assessments@11a88af311c7787601b782640752d00d27549a0d/";
+const FILES = ["align_and_crop.py", "cache/components.json", "cache/prereqs.json", "cache/syllabus.json", "mark.py",
+  "pictures.py", "prereq.py", "qr_read.py", "sheetlib.py", "templates/__init__.py", "templates/grade1.py",
+  "templates/grade2.py", "templates/grade3.py", "templates/grade4.py", "templates/grade5.py", "templates/grade6.py",
+  "templates/grade7.py", "templates/grade8.py", "templates/gradeK.py", "templates/grade_hs_algebra1.py",
+  "templates/grade_hs_algebra1b.py", "templates/grade_hs_algebra2.py", "templates/grade_hs_geometry.py",
+  "templates/grade_hs_more.py", "templates/hs.py"];
+
+// The same two steps the Node check ran: make one sheet, crop one photo.
+const STEP4 = `
+import io, json, os, random, runpy, sys
+from PIL import Image, ImageOps
+
+def make_sheet(grade="5", seed=None, code="T"):
+    import templates, sheetlib as lib
+    rng = random.Random(seed)
+    ts = [t for t in templates.load() if t["standard"].startswith(grade + ".")]
+    rng.shuffle(ts)
+    picked, seen = [], set()
+    for t in ts:
+        if t["standard"] not in seen:
+            seen.add(t["standard"]); picked.append(t)
+        if len(picked) == 10: break
+    qs = []
+    for t in picked:
+        q = templates.make(t, rng); q["skill"] = q["template"]
+        lib.SK[q["skill"]] = (q["name"], q["standard"], q["parts"]); qs.append(q)
+    lib.finish([(code, qs)], {})
+    spec = lib.build_spec(code, qs)
+    buf = io.BytesIO(); c = lib.canvas.Canvas(buf, pagesize=lib.A4)
+    lib.questions_page(c, code, qs, spec); c.showPage(); lib.answers_page(c, code, qs, spec); c.showPage(); c.save()
+    return buf.getvalue(), spec
+
+def upright(src, dst, edge=2000):
+    # What the camera page does before saving: turn the photo by its EXIF
+    # orientation and shrink it to 2000 px on the long side.
+    im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+    im.thumbnail((edge, edge))
+    im.save(dst, "JPEG", quality=90)
+
+def crop(photo, layout, out="/tmp/crops"):
+    # Answer boxes sit in the same place on every sheet, so the layout of the
+    # sheet made above serves; it is saved under the letter the photo's QR names.
+    import cv2, qr_read
+    os.makedirs(out, exist_ok=True); os.makedirs("/tmp/spec", exist_ok=True)
+    for f in os.listdir(out): os.remove(os.path.join(out, f))
+    val, _ = qr_read.decode(cv2.imread(photo), verbose=False)
+    if not val: return False, "QR not read"
+    letter = val.split("test=")[1].split("&")[0]
+    spec = json.loads(json.dumps(layout)); spec["qr_payload"] = val
+    for i, q in enumerate(spec["questions"]): q["id"] = f"{letter}{i + 1}"
+    json.dump(spec, open(f"/tmp/spec/Math_Practice_Test_{letter}.json", "w"))
+    sys.argv = ["align_and_crop.py", photo, out, "/tmp/spec"]
+    try:
+        runpy.run_path("align_and_crop.py", run_name="__main__")
+    except SystemExit as e:
+        if e.code not in (None, 0): return False, str(e.code)
+    return True, val
+`;
+
+const $ = (id) => document.getElementById(id);
+const rows = [];          // [what, seconds or text, ok]
+let py = null, layout = null;
+
+function device() {
+  const n = navigator;
+  return `${n.userAgent} | cores ${n.hardwareConcurrency || "?"} | memory ${n.deviceMemory ? n.deviceMemory + " GB" : "?"}`;
+}
+function show() {
+  $("times").innerHTML = rows.map(([what, v, ok]) =>
+    `<tr><td>${what}</td><td class="t ${ok === false ? "err" : ok ? "ok" : ""}">${typeof v === "number" ? v.toFixed(1) + " s" : v}</td></tr>`).join("");
+  $("copy").disabled = !rows.length;
+}
+function note(what, v, ok) { rows.push([what, v, ok]); show(); }
+async function timed(what, fn) {
+  const t = performance.now();
+  try {
+    const r = await fn();
+    note(what, (performance.now() - t) / 1000, true);
+    return r;
+  } catch (e) {
+    note(what, "failed", false);
+    $("log").hidden = false; $("log").textContent += `${what}: ${e.message || e}\n`;
+    throw e;
+  }
+}
+function downloadedMB() {
+  const b = performance.getEntriesByType("resource").reduce((s, e) => s + (e.transferSize || 0), 0);
+  return (b / 1e6).toFixed(1) + " MB";
+}
+
+$("load").onclick = async () => {
+  $("load").disabled = true;
+  try {
+    py = await timed("Python (Pyodide)", () => loadPyodide());
+    py.setStdout({ batched: (s) => { $("log").textContent += s + "\n"; } });
+    await timed("numpy, OpenCV, Pillow", () => py.loadPackage(["numpy", "opencv-python", "pillow", "micropip"]));
+    await timed("reportlab (from PyPI)", () => py.pyimport("micropip").install("reportlab==5.0.1"));
+    await timed(`Sheet code (${FILES.length} files)`, async () => {
+      for (const dir of ["/code", "/code/templates", "/code/cache"]) py.FS.mkdir(dir);
+      const texts = await Promise.all(FILES.map((f) => fetch(REPO + f).then((r) => {
+        if (!r.ok) throw new Error(`${f}: ${r.status}`); return r.text(); })));
+      FILES.forEach((f, i) => py.FS.writeFile("/code/" + f, texts[i]));
+      py.FS.writeFile("/code/step4.py", STEP4);
+      py.runPython(`import os, sys; os.chdir("/code"); sys.path.insert(0, "/code")`);
+    });
+    await timed("Import the sheet code", () => py.runPythonAsync("import step4, templates, sheetlib"));
+  } catch (e) {
+    $("load").disabled = false; return;
+  }
+  note("Downloaded so far", downloadedMB());
+  $("make").disabled = false;
+};
+
+$("make").onclick = async () => {
+  $("make").disabled = true;
+  try {
+    const grade = $("grade").value;
+    await timed(`Make a grade ${grade} sheet`, () => py.runPythonAsync(
+      `import step4\npdf, spec = step4.make_sheet("${grade}")`));
+    const pdf = py.globals.get("pdf").toJs();      // the sheet's layout stays in Python as `spec`
+    layout = true;
+    const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
+    $("pdf").href = url; $("pdf").hidden = false; $("pdf").textContent = `Open the PDF (${(pdf.length / 1024).toFixed(0)} KB)`;
+    $("pickLabel").classList.remove("off");
+  } catch (e) { /* shown in the timings */ }
+  $("make").disabled = false;
+};
+
+$("pick").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  if (!file || !layout) return;
+  $("crops").hidden = true;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    py.FS.writeFile("/tmp/raw_photo", bytes);
+    await timed(`Turn upright and shrink (${(bytes.length / 1e6).toFixed(1)} MB photo)`,
+      () => py.runPythonAsync(`import step4; step4.upright("/tmp/raw_photo", "/tmp/photo.jpg")`));
+    await timed("Crop: QR, straighten, cut 20 crops", () => py.runPythonAsync(
+      `import step4\nok, msg = step4.crop("/tmp/photo.jpg", spec)`));
+    const ok = py.globals.get("ok"), msg = py.globals.get("msg");
+    if (ok) {
+      const png = py.FS.readFile("/tmp/crops/answer_boxes.png");
+      $("crops").src = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+      $("crops").hidden = false;
+      note("Result", msg.replace("mpt:", ""), true);
+    } else {
+      note("Result", msg, false);
+    }
+  } catch (e) { /* shown in the timings */ }
+  ev.target.value = "";
+};
+
+$("copy").onclick = async () => {
+  const text = [device(), ...rows.map(([w, v]) => `${w}: ${typeof v === "number" ? v.toFixed(1) + " s" : v}`)].join("\n");
+  try { await navigator.clipboard.writeText(text); $("copied").textContent = "Copied."; }
+  catch { $("log").hidden = false; $("log").textContent = text; $("copied").textContent = "Select the text below and copy it."; }
+};
+</script>
+</body>
+</html>
