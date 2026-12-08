@@ -32,6 +32,7 @@
   .viewfinder video { display: block; width: 100%; max-height: 70vh; object-fit: contain; }
   .pill { position: absolute; left: 8px; top: 8px; padding: 4px 10px; border-radius: 999px; font-size: 14px; color: #fff; background: rgba(0,0,0,.6); }
   .pill.good { background: #1e7b34; } .pill.warn { background: #b45309; }
+  a.save { display: inline-block; margin-top: 10px; padding: 10px 14px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); text-decoration: none; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -69,7 +70,7 @@
       <button id="shutter" class="primary" disabled>Take photo</button>
     </div>
     <img id="crops" class="crops" hidden alt="The ten answer crops">
-    <a id="savePhoto" hidden>Save this photo (it stays on this phone)</a>
+    <p><a id="savePhoto" class="save" hidden>Save the photo that was analysed (it stays on this phone)</a></p>
   </section>
 
   <section>
@@ -92,7 +93,7 @@
 // commit so the test measures a fixed version.
 // ?repo=<url> loads it from elsewhere instead, for testing changes before they are pushed.
 const REPO = new URLSearchParams(location.search).get("repo") ||
-  "https://cdn.jsdelivr.net/gh/subashini7/math-assessments@2d38ff4cdd98b2311e192b6ecd9ca061d27ccca7/";
+  "https://cdn.jsdelivr.net/gh/subashini7/math-assessments@922db7c2ceb27c3cf89b053be607586102c38bf9/";
 const FILES = ["crop.py", "cache/components.json", "cache/prereqs.json", "cache/syllabus.json", "mark.py",
   "pictures.py", "prereq.py", "qr_read.py", "sheetlib.py", "templates/__init__.py", "templates/grade1.py",
   "templates/grade2.py", "templates/grade3.py", "templates/grade4.py", "templates/grade5.py", "templates/grade6.py",
@@ -155,6 +156,8 @@ def crop(width, height, pixels, layout, payload=None, centre=None):
     lap("Python: find the boxes, straighten, cut 20 crops")
     png = cv2.imencode(".png", got["sheet"])[1].tobytes()
     lap("Python: picture of the ten answers")
+    q = got["quality"]
+    took["Fit: boxes that line up (rows)"] = f'{q["boxes_fit"]} ({q["rows_fit"][0]}-{q["rows_fit"][1]})'
     return True, payload, png, took
 `;
 
@@ -322,7 +325,7 @@ $("shutter").onclick = async () => {
     py.globals.set("qr_centre", qr ? py.toPy(qr.centre) : null);
     await timed("Crop, in all", () => py.runPythonAsync(
       `import step4\nok, msg, png, took = step4.crop(frame_w, frame_h, frame_px.to_py(), spec, qr_payload, qr_centre)\ntook = list(took.items())`));
-    for (const [what, secs] of py.globals.get("took").toJs()) note("  " + what, secs, true);
+    for (const [what, v] of py.globals.get("took").toJs()) note("  " + what, v, typeof v === "number" ? true : undefined);
     const ok = py.globals.get("ok"), msg = py.globals.get("msg");
     if (ok) {
       const png = py.globals.get("png").toJs();
@@ -331,13 +334,14 @@ $("shutter").onclick = async () => {
       note("Result", msg.replace("mpt:", ""), true);
     } else {
       note("Result", msg, false);
-      // Keep the photo, on this phone, only if asked: it is what shows why
-      const blob = await new Promise((r) => frame.canvas.toBlob(r, "image/jpeg", 0.92));
-      const a = $("savePhoto");
-      a.href = URL.createObjectURL(blob);
-      a.download = `step4-failed-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.jpg`;
-      a.hidden = false;
     }
+    // After every crop, right or wrong: the photo that was analysed, kept on this
+    // phone only if asked. Crops that look wrong are found only by looking at it.
+    const blob = await new Promise((r) => frame.canvas.toBlob(r, "image/jpeg", 0.92));
+    const a = $("savePhoto");
+    a.href = URL.createObjectURL(blob);
+    a.download = `step4-${ok ? "cropped" : "failed"}-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.jpg`;
+    a.hidden = false;
   } catch (e) { /* shown in the timings */ }
 };
 
