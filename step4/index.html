@@ -69,6 +69,7 @@
       <button id="shutter" class="primary" disabled>Take photo</button>
     </div>
     <img id="crops" class="crops" hidden alt="The ten answer crops">
+    <a id="savePhoto" hidden>Save this photo (it stays on this phone)</a>
   </section>
 
   <section>
@@ -235,7 +236,7 @@ const scanCtx = scanCanvas.getContext("2d", { willReadFrequently: true });
 function setLive(kind, text) { $("liveStatus").className = `pill ${kind}`; $("liveStatus").textContent = text; }
 
 async function startCamera() {
-  $("startCam").disabled = true; $("crops").hidden = true;
+  $("startCam").disabled = true; $("crops").hidden = true; $("savePhoto").hidden = true;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false,
       video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
@@ -288,8 +289,11 @@ $("shutter").onclick = async () => {
       const c = document.createElement("canvas");
       c.width = Math.round(w * s); c.height = Math.round(h * s);
       const ctx = c.getContext("2d", { willReadFrequently: true });
+      // Average, do not skip, pixels when shrinking: a 4000 px frame shrunk without
+      // smoothing breaks the thin box borders, and the boxes are no longer found.
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
       ctx.drawImage(video, 0, 0, c.width, c.height);
-      return { canvas: c, data: ctx.getImageData(0, 0, c.width, c.height) };
+      return { canvas: c, data: ctx.getImageData(0, 0, c.width, c.height), from: `${w} × ${h}` };
     });
     // The QR, read the way the live check reads it, on a half-size copy for speed
     qr = await timed("Read the QR (jsQR)", async () => {
@@ -297,6 +301,7 @@ $("shutter").onclick = async () => {
       const small = document.createElement("canvas");
       small.width = Math.round(c.width * s); small.height = Math.round(c.height * s);
       const sctx = small.getContext("2d", { willReadFrequently: true });
+      sctx.imageSmoothingEnabled = true; sctx.imageSmoothingQuality = "high";
       sctx.drawImage(c, 0, 0, small.width, small.height);
       const d = sctx.getImageData(0, 0, small.width, small.height);
       const code = jsQR(d.data, d.width, d.height, { inversionAttempts: "attemptBoth" });
@@ -304,6 +309,7 @@ $("shutter").onclick = async () => {
       const L = code.location, pts = [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner];
       return { payload: code.data, centre: [pts.reduce((a, p) => a + p.x, 0) / 4 / s, pts.reduce((a, p) => a + p.y, 0) / 4 / s] };
     });
+    note("Camera frame → photo", `${frame.from} → ${frame.data.width} × ${frame.data.height}`);
     if (!qr) note("QR in JavaScript", "not read; Python reads it", false);
   } catch (e) { $("shutter").disabled = false; return; }
   stopCamera();
@@ -325,6 +331,12 @@ $("shutter").onclick = async () => {
       note("Result", msg.replace("mpt:", ""), true);
     } else {
       note("Result", msg, false);
+      // Keep the photo, on this phone, only if asked: it is what shows why
+      const blob = await new Promise((r) => frame.canvas.toBlob(r, "image/jpeg", 0.92));
+      const a = $("savePhoto");
+      a.href = URL.createObjectURL(blob);
+      a.download = `step4-failed-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.jpg`;
+      a.hidden = false;
     }
   } catch (e) { /* shown in the timings */ }
 };
